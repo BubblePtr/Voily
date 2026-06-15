@@ -1,12 +1,11 @@
 import { apps, openSourceBenefits } from './content'
 import { DashboardWindow } from './DashboardWindow'
 import { Features } from './Features'
-import { DotFieldBackground } from './DotFieldBackground'
 
 const downloadUrl = 'https://github.com/BubblePtr/Voily/releases/latest'
 const githubUrl = 'https://github.com/BubblePtr/Voily'
 
-const heroBg = new URLSearchParams(window.location.search).get('bg')
+const heroBg = 'b'
 
 function GitHubIcon() {
   return (
@@ -21,7 +20,7 @@ function GitHubIcon() {
 
 export function LandingPage() {
   return (
-    <main className={`page${heroBg ? ' preview-mode' : ''}`}>
+    <main className="page preview-mode">
       <header className="site-header">
         <a className="brand" href="#top" aria-label="Voily home">
           <img src="/voily-icon.png" alt="" />
@@ -41,22 +40,17 @@ export function LandingPage() {
 
       <div
         className="hero-showcase-combo"
-        style={
-          heroBg
-            ? {
-                backgroundImage: `url(/hero-bg-${heroBg}.png)`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center'
-              }
-            : undefined
-        }
+        style={{
+          backgroundImage: `url(/hero-bg-${heroBg}.png)`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center'
+        }}
       >
         <section
-          className={`hero${heroBg ? ' hero-preview-bg' : ''}`}
+          className="hero hero-preview-bg"
           id="top"
           aria-labelledby="hero-title"
         >
-          {!heroBg && <DotFieldBackground />}
           <div className="hero-copy">
             <h1 id="hero-title" aria-label="Just speak. We'll handle the rest.">
               <span>Just speak.</span>
