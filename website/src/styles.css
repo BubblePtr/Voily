@@ -139,6 +139,10 @@ a {
   box-shadow: 0 28px 60px rgba(0, 0, 0, 0.18);
 }
 
+.hero-showcase-combo {
+  position: relative;
+}
+
 .hero {
   position: relative;
   display: grid;
@@ -186,6 +190,25 @@ a {
   pointer-events: none;
 }
 
+.hero.hero-preview-bg {
+  min-height: 100vh;
+  image-rendering: -webkit-optimize-contrast;
+}
+
+.hero.hero-preview-bg::after {
+  content: none;
+}
+
+.preview-mode .site-header {
+  position: absolute;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.preview-mode .showcase {
+  margin-top: clamp(-520px, -36vh, -260px);
+}
+
 .hero-copy {
   position: relative;
   z-index: 1;
@@ -212,13 +235,13 @@ a {
 }
 
 .hero h1 span + span {
-  color: var(--faint);
+  color: #090909;
 }
 
 .hero p {
   margin: 30px 0 0;
   max-width: 680px;
-  color: #3f4248;
+  color: #090909;
   font-size: clamp(18px, 1.8vw, 24px);
   line-height: 1.58;
 }
@@ -230,7 +253,7 @@ a {
 .hero-meta {
   display: block;
   margin-top: 17px;
-  color: #7a7f86;
+  color: #090909;
   font-size: 15px;
   font-weight: 600;
 }
