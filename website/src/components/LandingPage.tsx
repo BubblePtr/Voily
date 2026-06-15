@@ -1,10 +1,11 @@
 import { apps, openSourceBenefits } from './content'
 import { DashboardWindow } from './DashboardWindow'
 import { Features } from './Features'
-import { DotFieldBackground } from './DotFieldBackground'
 
 const downloadUrl = 'https://github.com/BubblePtr/Voily/releases/latest'
 const githubUrl = 'https://github.com/BubblePtr/Voily'
+
+const heroBg = 'b'
 
 function GitHubIcon() {
   return (
@@ -19,7 +20,7 @@ function GitHubIcon() {
 
 export function LandingPage() {
   return (
-    <main className="page">
+    <main className="page preview-mode">
       <header className="site-header">
         <a className="brand" href="#top" aria-label="Voily home">
           <img src="/voily-icon.png" alt="" />
@@ -37,31 +38,43 @@ export function LandingPage() {
         </div>
       </header>
 
-      <section className="hero" id="top" aria-labelledby="hero-title">
-        <DotFieldBackground />
-        <div className="hero-copy">
-          <h1 id="hero-title" aria-label="Just speak. We'll handle the rest.">
-            <span>Just speak.</span>
-            <span>We'll handle the rest.</span>
-          </h1>
-          <p>From raw voice to refined text, right where your cursor is.</p>
-          <a className="primary-cta" href={downloadUrl}>
-            Download for macOS
-          </a>
-          <span className="hero-meta">
-            macOS 14+ · Apple Silicon · Open Source
-          </span>
-        </div>
-      </section>
+      <div
+        className="hero-showcase-combo"
+        style={{
+          backgroundImage: `url(/hero-bg-${heroBg}.png)`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center'
+        }}
+      >
+        <section
+          className="hero hero-preview-bg"
+          id="top"
+          aria-labelledby="hero-title"
+        >
+          <div className="hero-copy">
+            <h1 id="hero-title" aria-label="Just speak. We'll handle the rest.">
+              <span>Just speak.</span>
+              <span>We'll handle the rest.</span>
+            </h1>
+            <p>From raw voice to refined text, right where your cursor is.</p>
+            <a className="primary-cta" href={downloadUrl}>
+              Download for macOS
+            </a>
+            <span className="hero-meta">
+              macOS 14+ · Apple Silicon · Open Source
+            </span>
+          </div>
+        </section>
 
-      <section className="showcase" id="showcase" aria-label="Voily app">
-        <div className="showcase-frame">
-          <DashboardWindow />
-        </div>
-        <a className="scroll-cue" href="#features" aria-label="Scroll to features">
-          <span />
-        </a>
-      </section>
+        <section className="showcase" id="showcase" aria-label="Voily app">
+          <div className="showcase-frame">
+            <DashboardWindow />
+          </div>
+          <a className="scroll-cue" href="#features" aria-label="Scroll to features">
+            <span />
+          </a>
+        </section>
+      </div>
 
       <Features />
 
