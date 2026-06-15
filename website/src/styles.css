@@ -692,6 +692,12 @@ a {
     0 10px 30px rgba(15, 20, 28, 0.06);
 }
 
+.dashboard-window {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(10px);
+  border-color: rgba(230, 232, 236, 0.8);
+}
+
 .win-toolbar {
   display: flex;
   align-items: center;
