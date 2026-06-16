@@ -239,9 +239,9 @@ make package-dmg      # 生成可分发 DMG
 make verify-release   # 检查 bundle id、签名、Hardened Runtime、Gatekeeper
 
 # 公证与装订（需要 VOILY_NOTARY_PROFILE）
-ARTIFACT=build/release/artifacts/Voily-0.1.5.dmg make notarize
-ARTIFACT=build/release/artifacts/Voily-0.1.5.dmg make staple
-ARTIFACT=build/release/artifacts/Voily-0.1.5.dmg make verify-release
+ARTIFACT=build/release/artifacts/Voily-0.1.6.dmg make notarize
+ARTIFACT=build/release/artifacts/Voily-0.1.6.dmg make staple
+ARTIFACT=build/release/artifacts/Voily-0.1.6.dmg make verify-release
 ```
 
 ### 9.2 自动化发布
@@ -256,10 +256,10 @@ ARTIFACT=build/release/artifacts/Voily-0.1.5.dmg make verify-release
 
 版本规则：
 
-- `project.yml` 中 `MARKETING_VERSION` 为三段语义版本（当前 `0.1.5`）。
-- `CURRENT_PROJECT_VERSION` 为整数 build 号（当前 `5`）。
-- Git tag 必须为 `v${MARKETING_VERSION}`，例如 `v0.1.5`。
-- 必须存在 `docs/releases/v0.1.5.md`。
+- `project.yml` 中 `MARKETING_VERSION` 为三段语义版本（当前 `0.1.6`）。
+- `CURRENT_PROJECT_VERSION` 为整数 build 号（当前 `6`）。
+- Git tag 必须为 `v${MARKETING_VERSION}`，例如 `v0.1.6`。
+- 必须存在 `docs/releases/v0.1.6.md`。
 
 ### 9.3 官网部署
 
