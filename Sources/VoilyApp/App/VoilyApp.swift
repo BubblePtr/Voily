@@ -11,21 +11,34 @@ struct VoilyApp: App {
         }
         .defaultSize(width: 1120, height: 760)
         .commands {
-            SettingsWindowCommands(appController: appDelegate.appController)
+            SettingsWindowCommands(
+                appController: appDelegate.appController,
+                settings: appDelegate.appController.appSettings
+            )
         }
+    }
+}
+
+enum SettingsCommandLocalization {
+    static func settingsTitle(languageCode: String) -> String {
+        AppLocalization.localized("Settings...", languageCode: languageCode)
     }
 }
 
 private struct SettingsWindowCommands: Commands {
     let appController: AppController
+    let settings: AppSettings
 
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         registerOpenSettingsWindowAction()
+        let settingsTitle = SettingsCommandLocalization.settingsTitle(
+            languageCode: settings.appInterfaceLanguageCode
+        )
 
         return CommandGroup(replacing: .appSettings) {
-            Button(AppLocalization.localized("Settings...")) {
+            Button(settingsTitle) {
                 appController.showSettingsWindow()
             }
             .keyboardShortcut(",", modifiers: .command)
