@@ -180,6 +180,10 @@ final class AppController: NSObject {
         injectedASRCaptureSessionFactory ?? defaultASRCaptureSessionFactory
     }
 
+    var appSettings: AppSettings {
+        settings
+    }
+
     init(
         windowActions: WindowActions,
         appUpdater: AppUpdater = AppUpdater(),

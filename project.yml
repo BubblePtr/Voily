@@ -80,9 +80,13 @@ targets:
       - path: Sources/VoilyApp
       - path: Resources/VoilyApp/Assets.xcassets
       - path: Resources/VoilyApp/en.lproj
+        type: folder
       - path: Resources/VoilyApp/ja.lproj
+        type: folder
       - path: Resources/VoilyApp/zh-Hans.lproj
+        type: folder
       - path: Resources/VoilyApp/zh-Hant.lproj
+        type: folder
       - path: Resources/VoilyApp/BrandIcons
         type: folder
     info:
