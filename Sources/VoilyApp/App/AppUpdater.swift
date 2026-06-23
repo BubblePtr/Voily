@@ -45,7 +45,7 @@ struct SparkleUpdaterConfiguration: Equatable {
     }
 }
 
-struct AppVersionInfo: Equatable {
+struct AppVersionInfo: Equatable, Sendable {
     let displayName: String
     let shortVersion: String
     let buildNumber: String

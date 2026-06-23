@@ -70,6 +70,9 @@ packages:
   mlx-swift:
     url: https://github.com/ml-explore/mlx-swift.git
     from: 0.31.4
+  TelemetryDeck:
+    url: https://github.com/TelemetryDeck/SwiftSDK.git
+    from: 2.14.1
 
 targets:
   Voily:
@@ -113,6 +116,8 @@ targets:
         product: MLX
       - package: mlx-swift
         product: MLXNN
+      - package: TelemetryDeck
+        product: TelemetryDeck
     settings:
       base:
         PRODUCT_NAME: Voily

@@ -15,6 +15,7 @@ let package = Package(
         .package(path: "Vendor/Sparkle"),
         .package(url: "https://github.com/jaywcjlove/PermissionFlow.git", from: "2.4.0"),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", from: "0.31.4"),
+        .package(url: "https://github.com/TelemetryDeck/SwiftSDK.git", from: "2.14.1"),
     ],
     targets: [
         .target(
@@ -32,6 +33,7 @@ let package = Package(
                 .product(name: "PermissionFlow", package: "PermissionFlow"),
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "TelemetryDeck", package: "SwiftSDK"),
             ],
             path: "Sources/VoilyApp"
         ),

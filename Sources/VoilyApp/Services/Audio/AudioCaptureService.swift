@@ -2,8 +2,8 @@ import AVFoundation
 import CoreAudio
 import VoilyCore
 
-struct AudioInputDevice: Identifiable, Equatable {
-    enum Transport: Equatable {
+struct AudioInputDevice: Identifiable, Equatable, Sendable {
+    enum Transport: Equatable, Sendable {
         case usb
         case builtIn
         case bluetooth
@@ -390,52 +390,10 @@ final class AudioInputDeviceMonitor {
     }
 }
 
-final class AudioCaptureService {
-    enum AudioCaptureError: Error {
-        case unavailableInput
-    }
-
-    private let engine = AVAudioEngine()
-    private let deviceCatalog = AudioInputDeviceCatalog()
-    private var isRunning = false
-
-    func start(
-        inputDeviceUID: String?,
-        onBuffer: @escaping (AVAudioPCMBuffer) -> Void,
-        onLevel: @escaping (Float) -> Void
-    ) throws {
-        guard !isRunning else { return }
-
-        let inputNode = engine.inputNode
-        configureInputDevice(for: inputNode, preferredUID: inputDeviceUID)
-        let format = inputNode.inputFormat(forBus: 0)
-        guard format.sampleRate > 0 else {
-            throw AudioCaptureError.unavailableInput
-        }
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
-            onBuffer(buffer)
-
-            let rms = Self.calculateRMS(buffer: buffer)
-            onLevel(rms)
-        }
-
-        engine.prepare()
-        try engine.start()
-        isRunning = true
-    }
-
-    func stop() {
-        guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
-    }
-
-    private func configureInputDevice(for inputNode: AVAudioInputNode, preferredUID: String?) {
+extension AudioInputDeviceCatalog {
+    func configureInputDevice(for inputNode: AVAudioInputNode, preferredUID: String?) {
         if let preferredUID, !preferredUID.isEmpty {
-            if let preferredDeviceID = deviceCatalog.deviceID(forUID: preferredUID) {
+            if let preferredDeviceID = deviceID(forUID: preferredUID) {
                 do {
                     try inputNode.auAudioUnit.setDeviceID(preferredDeviceID)
                     return
@@ -447,8 +405,8 @@ final class AudioCaptureService {
             }
         }
 
-        if let automaticDevice = deviceCatalog.automaticallySelectedInputDevice(),
-           let automaticDeviceID = deviceCatalog.deviceID(forUID: automaticDevice.uid) {
+        if let automaticDevice = automaticallySelectedInputDevice(),
+           let automaticDeviceID = deviceID(forUID: automaticDevice.uid) {
             do {
                 try inputNode.auAudioUnit.setDeviceID(automaticDeviceID)
                 debugLog("Automatic microphone selected uid=\(automaticDevice.uid) name=\(automaticDevice.name)")
@@ -458,7 +416,7 @@ final class AudioCaptureService {
             }
         }
 
-        guard let defaultDeviceID = deviceCatalog.defaultInputDeviceID() else {
+        guard let defaultDeviceID = defaultInputDeviceID() else {
             debugLog("Automatic microphone fallback unavailable")
             return
         }
@@ -470,8 +428,10 @@ final class AudioCaptureService {
             debugLog("Default microphone selection failed error=\(error.localizedDescription)")
         }
     }
+}
 
-    private static func calculateRMS(buffer: AVAudioPCMBuffer) -> Float {
+enum AudioLevelMeter {
+    static func normalizedRMS(buffer: AVAudioPCMBuffer) -> Float {
         guard let channelData = buffer.floatChannelData else { return 0 }
 
         let channel = channelData[0]
@@ -486,5 +446,271 @@ final class AudioCaptureService {
 
         let rms = sqrt(sum / Float(frameCount))
         return min(max(rms * 10, 0), 1)
+    }
+}
+
+struct AudioCaptureDiagnosticsContext: Equatable {
+    let mode: String
+    let provider: String
+
+    var metadata: [String: String] {
+        [
+            "mode": mode,
+            "provider": provider,
+        ]
+    }
+}
+
+struct AudioCaptureFormatSummary: Equatable {
+    let sampleRate: Double
+    let channelCount: Int
+
+    var metadata: [String: String] {
+        [
+            "channelCount": "\(channelCount)",
+            "sampleRate": Self.format(sampleRate),
+        ]
+    }
+
+    private static func format(_ value: Double) -> String {
+        let rounded = value.rounded()
+        if abs(value - rounded) < 0.001 {
+            return "\(Int(rounded))"
+        }
+        return String(format: "%.1f", value)
+    }
+}
+
+struct AudioCaptureBufferSummary: Equatable {
+    let frameLength: Int
+    let level: Float
+}
+
+struct AudioCaptureDiagnosticsTracker {
+    private let audibleLevelThreshold: Float
+    private var bufferCount = 0
+    private var maxLevel: Float = 0
+    private var didReportFirstBuffer = false
+    private var didReportAudibleLevel = false
+    private var didReportFirstPartial = false
+
+    init(audibleLevelThreshold: Float = 0.06) {
+        self.audibleLevelThreshold = audibleLevelThreshold
+    }
+
+    mutating func reset() {
+        bufferCount = 0
+        maxLevel = 0
+        didReportFirstBuffer = false
+        didReportAudibleLevel = false
+        didReportFirstPartial = false
+    }
+
+    func recordingStarted(
+        format: AudioCaptureFormatSummary,
+        context: AudioCaptureDiagnosticsContext
+    ) -> DiagnosticEvent {
+        makeEvent(
+            category: "AudioCapture",
+            message: "audio_engine_started",
+            metadata: context.metadata.merging(format.metadata) { _, new in new }
+        )
+    }
+
+    mutating func observeAudioBuffer(
+        _ buffer: AudioCaptureBufferSummary,
+        context: AudioCaptureDiagnosticsContext
+    ) -> [DiagnosticEvent] {
+        bufferCount += 1
+        maxLevel = max(maxLevel, buffer.level)
+
+        var events: [DiagnosticEvent] = []
+        if !didReportFirstBuffer {
+            didReportFirstBuffer = true
+            events.append(
+                makeEvent(
+                    category: "AudioCapture",
+                    message: "first_audio_buffer",
+                    metadata: context.metadata.merging([
+                        "frameLength": "\(buffer.frameLength)",
+                        "levelBucket": Self.levelBucket(buffer.level),
+                    ]) { _, new in new }
+                )
+            )
+        }
+
+        if !didReportAudibleLevel, maxLevel >= audibleLevelThreshold {
+            didReportAudibleLevel = true
+            events.append(
+                makeEvent(
+                    category: "AudioCapture",
+                    message: "input_level_observed",
+                    metadata: context.metadata.merging([
+                        "bufferCount": "\(bufferCount)",
+                        "levelBucket": Self.levelBucket(maxLevel),
+                    ]) { _, new in new }
+                )
+            )
+        }
+
+        return events
+    }
+
+    mutating func observePartialResult(context: AudioCaptureDiagnosticsContext) -> DiagnosticEvent? {
+        guard !didReportFirstPartial else { return nil }
+        didReportFirstPartial = true
+        return makeEvent(
+            category: "ASR",
+            message: "first_partial_received",
+            metadata: context.metadata
+        )
+    }
+
+    func finish(context: AudioCaptureDiagnosticsContext) -> DiagnosticEvent? {
+        guard bufferCount == 0 || maxLevel < audibleLevelThreshold else { return nil }
+        return makeEvent(
+            severity: .warning,
+            category: "AudioCapture",
+            message: "input_level_silent",
+            metadata: context.metadata.merging([
+                "bufferCount": "\(bufferCount)",
+                "levelBucket": Self.levelBucket(maxLevel),
+                "reason": bufferCount == 0 ? "noBuffers" : "belowThreshold",
+            ]) { _, new in new }
+        )
+    }
+
+    private func makeEvent(
+        severity: DiagnosticEventSeverity = .info,
+        category: String,
+        message: String,
+        metadata: [String: String]
+    ) -> DiagnosticEvent {
+        DiagnosticEvent(
+            severity: severity,
+            category: category,
+            message: message,
+            metadata: metadata
+        )
+    }
+
+    private static func levelBucket(_ level: Float) -> String {
+        switch max(level, 0) {
+        case ..<0.01:
+            return "silent"
+        case ..<0.03:
+            return "veryLow"
+        case ..<0.06:
+            return "low"
+        case ..<0.20:
+            return "audible"
+        case ..<0.50:
+            return "loud"
+        default:
+            return "clipped"
+        }
+    }
+}
+
+final class MicrophoneLevelProbe: @unchecked Sendable {
+    enum MicrophoneLevelProbeError: Error {
+        case unavailableInput
+    }
+
+    private let engine = AVAudioEngine()
+    private let deviceCatalog = AudioInputDeviceCatalog()
+    private(set) var isRunning = false
+
+    func start(inputDeviceUID: String?, onLevel: @escaping (Float) -> Void) throws {
+        guard !isRunning else { return }
+
+        let inputNode = engine.inputNode
+        deviceCatalog.configureInputDevice(for: inputNode, preferredUID: inputDeviceUID)
+        let format = inputNode.inputFormat(forBus: 0)
+        guard format.sampleRate > 0 else {
+            throw MicrophoneLevelProbeError.unavailableInput
+        }
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+            onLevel(AudioLevelMeter.normalizedRMS(buffer: buffer))
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+            isRunning = true
+            debugLog("Microphone level probe started")
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw error
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        isRunning = false
+        debugLog("Microphone level probe stopped")
+    }
+}
+
+final class AudioCaptureService {
+    enum AudioCaptureError: Error {
+        case unavailableInput
+    }
+
+    private let engine = AVAudioEngine()
+    private let deviceCatalog = AudioInputDeviceCatalog()
+    private var isRunning = false
+    private var activeFormatSummary: AudioCaptureFormatSummary?
+
+    func start(
+        inputDeviceUID: String?,
+        onBuffer: @escaping (AVAudioPCMBuffer) -> Void,
+        onLevel: @escaping (AudioCaptureBufferSummary) -> Void
+    ) throws -> AudioCaptureFormatSummary {
+        if isRunning, let activeFormatSummary {
+            return activeFormatSummary
+        }
+
+        let inputNode = engine.inputNode
+        deviceCatalog.configureInputDevice(for: inputNode, preferredUID: inputDeviceUID)
+        let format = inputNode.inputFormat(forBus: 0)
+        guard format.sampleRate > 0 else {
+            throw AudioCaptureError.unavailableInput
+        }
+        let formatSummary = AudioCaptureFormatSummary(
+            sampleRate: format.sampleRate,
+            channelCount: Int(format.channelCount)
+        )
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+            onBuffer(buffer)
+
+            let rms = AudioLevelMeter.normalizedRMS(buffer: buffer)
+            onLevel(AudioCaptureBufferSummary(frameLength: Int(buffer.frameLength), level: rms))
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw error
+        }
+        isRunning = true
+        activeFormatSummary = formatSummary
+        return formatSummary
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        isRunning = false
+        activeFormatSummary = nil
     }
 }

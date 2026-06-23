@@ -184,6 +184,22 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(reloaded.interruptSystemMediaPlayback)
     }
 
+    func testAnonymousDiagnosticsDefaultsToDisabled() {
+        let settings = AppSettings(defaults: makeDefaults())
+
+        XCTAssertFalse(settings.anonymousDiagnosticsEnabled)
+    }
+
+    func testAnonymousDiagnosticsPreferencePersistsAcrossReload() {
+        let defaults = makeDefaults()
+        let settings = AppSettings(defaults: defaults)
+
+        settings.anonymousDiagnosticsEnabled = true
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertTrue(reloaded.anonymousDiagnosticsEnabled)
+    }
+
     func testDockIconVisibilityDefaultsToVisibleForLegacySnapshots() throws {
         let defaults = makeDefaults()
         defaults.set(try legacyModelSnapshotData(), forKey: "modelSettingsSnapshot")

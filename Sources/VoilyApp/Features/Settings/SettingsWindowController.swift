@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import VoilyCore
 
@@ -281,7 +282,11 @@ private struct SettingsRootView: View {
                         permissionActions: permissionActions
                     )
                 case .about:
-                    AboutSettingsPage(appUpdater: appUpdater)
+                    AboutSettingsPage(
+                        settings: settings,
+                        appUpdater: appUpdater,
+                        permissionActions: permissionActions
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2089,6 +2094,18 @@ private struct GeneralSettingsPage: View {
 
                 AppAppearanceSettingsCard(settings: settings)
 
+                SettingsCard(title: AppLocalization.localized("诊断与隐私"), subtitle: AppLocalization.localized("帮助定位录音链路问题")) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle(AppLocalization.localized("匿名诊断分析"), isOn: $settings.anonymousDiagnosticsEnabled)
+                            .toggleStyle(.switch)
+
+                        Text(AppLocalization.localized("默认关闭；开启后仅发送匿名结构化事件和分桶状态，用于分析录音链路是否卡在权限、麦克风输入、ASR 或文本注入；不会发送音频、转写文本、剪贴板内容、API key 或设备 UID。"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 SettingsCard(title: AppLocalization.localized("通用说明"), subtitle: AppLocalization.localized("设置窗口的基础使用说明")) {
                     VStack(alignment: .leading, spacing: 12) {
                         GeneralSettingNoteRow(
@@ -2234,7 +2251,14 @@ private struct InputSettingsPage: View {
 }
 
 private struct AboutSettingsPage: View {
+    let settings: AppSettings
     let appUpdater: AppUpdater
+    let permissionActions: SettingsPermissionActions
+
+    @State private var feedbackSheetPayload: DiagnosticFeedbackSheetPayload?
+    @State private var feedbackStatusText: String?
+    @State private var feedbackPreparationTask: Task<Void, Never>?
+    @State private var isPreparingFeedbackReport = false
 
     var body: some View {
         let versionInfo = appUpdater.versionInfo
@@ -2271,6 +2295,23 @@ private struct AboutSettingsPage: View {
                     }
                 }
 
+                SettingsCard(title: AppLocalization.localized("发送反馈"), subtitle: AppLocalization.localized("生成一份可审阅的 GitHub issue 诊断报告")) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(AppLocalization.localized("报告会默认包含版本、系统、权限、关键设置、麦克风类型和最近诊断事件；涉及设备或音量的诊断字段会做脱敏或分桶处理，不会包含音频、转写文本、剪贴板内容、API key 或设备 UID。"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button {
+                            prepareFeedbackReport()
+                        } label: {
+                            Label(AppLocalization.localized("发送反馈…"), systemImage: "ladybug")
+                        }
+                        .controlSize(.regular)
+                        .disabled(isPreparingFeedbackReport)
+                    }
+                }
+
                 SettingsCard(title: AppLocalization.localized("软件更新"), subtitle: AppLocalization.localized("手动检查 Voily 是否有可用新版本")) {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(updateStatusDescription)
@@ -2288,6 +2329,21 @@ private struct AboutSettingsPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.hidden)
+        .onDisappear {
+            feedbackPreparationTask?.cancel()
+            feedbackPreparationTask = nil
+            isPreparingFeedbackReport = false
+        }
+        .sheet(item: $feedbackSheetPayload) { payload in
+            DiagnosticFeedbackPreviewSheet(
+                payload: payload,
+                statusText: $feedbackStatusText,
+                onCopyMarkdown: copyFeedbackReportMarkdown,
+                onShowAttachment: showFeedbackReportAttachment,
+                onOpenGitHub: openFeedbackReportGitHubIssue,
+                onClose: dismissFeedbackReport
+            )
+        }
     }
 
     private var updateStatusDescription: String {
@@ -2296,6 +2352,338 @@ private struct AboutSettingsPage: View {
         }
 
         return AppLocalization.localized("当前构建没有可用的 Sparkle 配置，点击检查更新会显示配置提示。")
+    }
+
+    private func prepareFeedbackReport() {
+        guard !isPreparingFeedbackReport else { return }
+
+        DiagnosticEventStore.shared.record(
+            category: "Feedback",
+            message: "feedback_report_prepared"
+        )
+
+        isPreparingFeedbackReport = true
+        feedbackPreparationTask?.cancel()
+
+        let preparer = DiagnosticFeedbackReportPreparer()
+        let settingsSnapshot = DiagnosticFeedbackSettingsSnapshot(settings: settings)
+        let versionInfo = appUpdater.versionInfo
+        let updateCheckConfigured = appUpdater.isUpdateCheckConfigured
+        let permissionSnapshot = permissionActions.loadSnapshot()
+        let recentEvents = DiagnosticEventStore.shared.recentEvents()
+
+        feedbackPreparationTask = Task { @MainActor in
+            let preparation = await preparer.prepare(
+                settingsSnapshot: settingsSnapshot,
+                versionInfo: versionInfo,
+                updateCheckConfigured: updateCheckConfigured,
+                permissionSnapshot: permissionSnapshot,
+                recentEvents: recentEvents
+            )
+
+            guard !Task.isCancelled else {
+                isPreparingFeedbackReport = false
+                feedbackPreparationTask = nil
+                return
+            }
+
+            if let fileURL = preparation.reportFileURL {
+                DiagnosticEventStore.shared.record(
+                    category: "Feedback",
+                    message: "feedback_report_file_created",
+                    metadata: ["filename": fileURL.lastPathComponent]
+                )
+            } else if let fileWriteErrorType = preparation.fileWriteErrorType {
+                DiagnosticEventStore.shared.record(
+                    severity: .warning,
+                    category: "Feedback",
+                    message: "feedback_report_file_failed",
+                    metadata: ["errorType": fileWriteErrorType]
+                )
+            }
+
+            feedbackStatusText = nil
+            feedbackSheetPayload = DiagnosticFeedbackSheetPayload(
+                context: preparation.context,
+                markdown: preparation.markdown,
+                reportFileURL: preparation.reportFileURL
+            )
+            isPreparingFeedbackReport = false
+            feedbackPreparationTask = nil
+        }
+    }
+
+    private func copyFeedbackReportMarkdown() {
+        guard let feedbackSheetPayload else { return }
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(feedbackSheetPayload.markdown, forType: .string)
+
+        DiagnosticEventStore.shared.record(
+            category: "Feedback",
+            message: "feedback_report_markdown_copied"
+        )
+
+        feedbackStatusText = AppLocalization.localized("已复制 Markdown 报告。")
+    }
+
+    private func showFeedbackReportAttachment() {
+        guard let reportFileURL = feedbackSheetPayload?.reportFileURL else {
+            feedbackStatusText = AppLocalization.localized("诊断文件生成失败。")
+            return
+        }
+
+        NSWorkspace.shared.activateFileViewerSelecting([reportFileURL])
+        DiagnosticEventStore.shared.record(
+            category: "Feedback",
+            message: "feedback_report_file_revealed"
+        )
+        feedbackStatusText = AppLocalization.localized("已在 Finder 中显示诊断文件。")
+    }
+
+    private func openFeedbackReportGitHubIssue() {
+        guard let feedbackSheetPayload else { return }
+
+        if let url = DiagnosticFeedbackComposer.makeIssueURL(
+            attachmentFilename: feedbackSheetPayload.reportFileURL?.lastPathComponent
+        ) {
+            NSWorkspace.shared.open(url)
+            DiagnosticEventStore.shared.record(
+                category: "Feedback",
+                message: "feedback_issue_opened"
+            )
+            feedbackStatusText = AppLocalization.localized("已打开 GitHub 创建 Issue，可将诊断文件拖入附件区域。")
+        } else {
+            DiagnosticEventStore.shared.record(
+                severity: .warning,
+                category: "Feedback",
+                message: "feedback_issue_url_failed"
+            )
+            feedbackStatusText = AppLocalization.localized("无法打开 GitHub 创建 Issue。")
+        }
+    }
+
+    private func dismissFeedbackReport() {
+        feedbackSheetPayload = nil
+        feedbackStatusText = nil
+    }
+}
+
+struct DiagnosticFeedbackSheetPayload: Identifiable, Equatable {
+    let id = UUID()
+    let context: DiagnosticReportContext
+    let markdown: String
+    let reportFileURL: URL?
+
+    init(context: DiagnosticReportContext, markdown: String? = nil, reportFileURL: URL? = nil) {
+        self.context = context
+        self.markdown = markdown ?? DiagnosticReportFormatter.markdown(for: context)
+        self.reportFileURL = reportFileURL
+    }
+
+    var preview: DiagnosticReportPreview {
+        DiagnosticReportPreview.make(for: context)
+    }
+
+    static func == (lhs: DiagnosticFeedbackSheetPayload, rhs: DiagnosticFeedbackSheetPayload) -> Bool {
+        lhs.context == rhs.context
+            && lhs.markdown == rhs.markdown
+            && lhs.reportFileURL == rhs.reportFileURL
+    }
+}
+
+private struct DiagnosticFeedbackPreviewSheet: View {
+    let payload: DiagnosticFeedbackSheetPayload
+    @Binding var statusText: String?
+
+    let onCopyMarkdown: () -> Void
+    let onShowAttachment: () -> Void
+    let onOpenGitHub: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        let preview = payload.preview
+
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(AppLocalization.localized("诊断"))
+                        .font(.system(size: 24, weight: .semibold))
+
+                    Text(AppLocalization.localized("只读展示将提交的诊断内容；报告已生成本地 Markdown 附件，GitHub issue 只会带简短说明。"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 24)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .background(.secondary.opacity(0.12), in: Circle())
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(AppLocalization.localized("关闭"))
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    DiagnosticPreviewGeneratedAtRow(value: preview.generatedAt)
+
+                    ForEach(Array(preview.sections.enumerated()), id: \.offset) { _, section in
+                        DiagnosticPreviewSectionView(section: section)
+                    }
+
+                    DiagnosticPreviewEventsView(events: preview.recentEvents)
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.visible)
+            .frame(width: 720, height: 440)
+            .textSelection(.enabled)
+
+            HStack(spacing: 12) {
+                if let statusText {
+                    Text(statusText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button {
+                    onCopyMarkdown()
+                } label: {
+                    Label(AppLocalization.localized("复制为 Markdown"), systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    onShowAttachment()
+                } label: {
+                    Label(AppLocalization.localized("显示附件"), systemImage: "folder")
+                }
+                .disabled(payload.reportFileURL == nil)
+
+                Button {
+                    onOpenGitHub()
+                } label: {
+                    Label(AppLocalization.localized("在 GitHub 创建 Issue"), systemImage: "arrow.up.forward.app")
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 768)
+    }
+}
+
+private struct DiagnosticPreviewGeneratedAtRow: View {
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock")
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+
+            Text(AppLocalization.localized("生成时间"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Text(value)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct DiagnosticPreviewSectionView: View {
+    let section: DiagnosticReportPreviewSection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(localizedSectionTitle, systemImage: sectionIcon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .firstTextBaseline, spacing: 16) {
+                        Text(row.key)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 150, alignment: .leading)
+
+                        Text(row.value)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var localizedSectionTitle: String {
+        AppLocalization.localized(section.title)
+    }
+
+    private var sectionIcon: String {
+        DiagnosticPreviewSectionStyle.iconName(for: section.title)
+    }
+}
+
+enum DiagnosticPreviewSectionStyle {
+    static func iconName(for title: String) -> String {
+        switch title {
+        case "App":
+            return "macwindow"
+        case "System":
+            return "desktopcomputer"
+        case "Permissions":
+            return "checkmark.shield"
+        case "Settings":
+            return "slider.horizontal.3"
+        case "Microphone":
+            return "mic"
+        default:
+            return "info.circle"
+        }
+    }
+}
+
+private struct DiagnosticPreviewEventsView: View {
+    let events: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(AppLocalization.localized("最近诊断事件"), systemImage: "waveform.path.ecg")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                    Text(event)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -2324,6 +2712,136 @@ private struct GeneralSettingNoteRow: View {
     }
 }
 
+enum MicrophoneLevelTestStatus {
+    case idle
+    case listening
+    case detected
+    case silent
+    case unavailable
+
+    var description: String {
+        switch self {
+        case .idle:
+            return AppLocalization.localized("测试当前麦克风，确认说话时是否能收到声音。")
+        case .listening:
+            return AppLocalization.localized("正在监听麦克风…")
+        case .detected:
+            return AppLocalization.localized("检测到声音。")
+        case .silent:
+            return AppLocalization.localized("暂未检测到声音，请检查输入设备或麦克风静音状态。")
+        case .unavailable:
+            return AppLocalization.localized("无法启动麦克风测试，请检查麦克风权限或设备状态。")
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .idle, .listening:
+            return .secondary
+        case .detected:
+            return .green
+        case .silent:
+            return .orange
+        case .unavailable:
+            return .red
+        }
+    }
+}
+
+protocol MicrophoneLevelProbeControlling: AnyObject, Sendable {
+    var isRunning: Bool { get }
+
+    func start(inputDeviceUID: String?, onLevel: @escaping (Float) -> Void) throws
+    func stop()
+}
+
+extension MicrophoneLevelProbe: MicrophoneLevelProbeControlling {}
+
+@MainActor
+@Observable
+final class MicrophoneLevelTestModel {
+    private let levelProbe: any MicrophoneLevelProbeControlling
+    private let silenceTimeout: Duration
+
+    private(set) var isTestingLevel = false
+    private(set) var microphoneLevel: Float = 0
+    private(set) var levelStatus: MicrophoneLevelTestStatus = .idle
+
+    @ObservationIgnored private var silenceDetectionTask: Task<Void, Never>?
+
+    init(
+        levelProbe: any MicrophoneLevelProbeControlling = MicrophoneLevelProbe(),
+        silenceTimeout: Duration = .seconds(2)
+    ) {
+        self.levelProbe = levelProbe
+        self.silenceTimeout = silenceTimeout
+    }
+
+    deinit {
+        silenceDetectionTask?.cancel()
+        levelProbe.stop()
+    }
+
+    func toggle(preferredMicrophoneUID: String?) {
+        if isTestingLevel {
+            stop()
+        } else {
+            start(preferredMicrophoneUID: preferredMicrophoneUID)
+        }
+    }
+
+    func start(preferredMicrophoneUID: String?) {
+        stop()
+        microphoneLevel = 0
+        levelStatus = .listening
+
+        do {
+            try levelProbe.start(inputDeviceUID: preferredMicrophoneUID) { [weak self] level in
+                Task { @MainActor in
+                    guard let self else { return }
+
+                    self.microphoneLevel = level
+                    if level >= 0.06 {
+                        self.silenceDetectionTask?.cancel()
+                        self.levelStatus = .detected
+                    }
+                }
+            }
+            isTestingLevel = true
+            scheduleSilenceDetection()
+        } catch {
+            isTestingLevel = false
+            microphoneLevel = 0
+            levelStatus = .unavailable
+        }
+    }
+
+    func stop() {
+        silenceDetectionTask?.cancel()
+        silenceDetectionTask = nil
+        levelProbe.stop()
+        isTestingLevel = false
+        microphoneLevel = 0
+        levelStatus = .idle
+    }
+
+    private func scheduleSilenceDetection() {
+        silenceDetectionTask?.cancel()
+        let timeout = silenceTimeout
+        silenceDetectionTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run { [weak self] in
+                guard let self, self.isTestingLevel else { return }
+                if self.microphoneLevel < 0.03 {
+                    self.levelStatus = .silent
+                }
+            }
+        }
+    }
+}
+
 private struct MicrophoneInputSettingsCard: View {
     @Binding var preferredMicrophoneUID: String?
 
@@ -2331,6 +2849,7 @@ private struct MicrophoneInputSettingsCard: View {
     let onRefresh: () -> Void
 
     private let catalog = AudioInputDeviceCatalog()
+    @State private var levelTestModel = MicrophoneLevelTestModel()
 
     private var isPreferredDeviceMissing: Bool {
         guard let preferredMicrophoneUID else { return false }
@@ -2386,9 +2905,12 @@ private struct MicrophoneInputSettingsCard: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
 
+                    Spacer(minLength: 12)
+
                     Button(AppLocalization.localized("重新扫描"), action: onRefresh)
                         .controlSize(.small)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text(selectedDeviceDescription)
                     .font(.system(size: 12))
@@ -2399,7 +2921,46 @@ private struct MicrophoneInputSettingsCard: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.orange)
                 }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        Label(AppLocalization.localized("麦克风音量测试"), systemImage: "waveform")
+                            .font(.system(size: 13, weight: .semibold))
+
+                        Spacer(minLength: 12)
+
+                        Button(AppLocalization.localized(levelTestModel.isTestingLevel ? "停止测试" : "测试麦克风")) {
+                            toggleLevelTest()
+                        }
+                        .controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    HStack(spacing: 10) {
+                        MicrophoneLevelMeterView(level: levelTestModel.microphoneLevel)
+
+                        Text(String(format: "%d%%", Int((levelTestModel.microphoneLevel * 100).rounded())))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Text(levelTestModel.levelStatus.description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(levelTestModel.levelStatus.color)
+                }
             }
+        }
+        .onChange(of: preferredMicrophoneUID) { _, _ in
+            levelTestModel.stop()
+        }
+        .onDisappear {
+            levelTestModel.stop()
         }
     }
 
@@ -2411,6 +2972,40 @@ private struct MicrophoneInputSettingsCard: View {
             return String(format: AppLocalization.localized("%@（系统默认）"), device.name)
         }
         return device.name
+    }
+
+    private func toggleLevelTest() {
+        levelTestModel.toggle(preferredMicrophoneUID: preferredMicrophoneUID)
+    }
+}
+
+enum MicrophoneLevelMeterStyle {
+    static let width: CGFloat = 260
+    static let height: CGFloat = 8
+    static let fillColor = Color.green
+}
+
+private struct MicrophoneLevelMeterView: View {
+    let level: Float
+
+    private var clampedLevel: CGFloat {
+        min(max(CGFloat(level), 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.18))
+
+                Capsule()
+                    .fill(MicrophoneLevelMeterStyle.fillColor)
+                    .frame(width: geometry.size.width * clampedLevel)
+            }
+        }
+        .frame(width: MicrophoneLevelMeterStyle.width, height: MicrophoneLevelMeterStyle.height)
+        .accessibilityLabel(Text(AppLocalization.localized("麦克风音量")))
+        .accessibilityValue(Text(String(format: "%d%%", Int((level * 100).rounded()))))
     }
 }
 
@@ -2955,12 +3550,14 @@ private extension TextRefinementProvider {
 
 #Preview("Settings About") {
     AboutSettingsPage(
+        settings: SettingsPreviewData.configuredSettings(preferredMicrophoneUID: nil),
         appUpdater: AppUpdater(
             configuration: SparkleUpdaterConfiguration(
                 feedURLString: "https://github.com/BubblePtr/Voily/releases/latest/download/appcast.xml",
                 publicEDKey: ""
             )
-        )
+        ),
+        permissionActions: .preview()
     )
     .frame(width: 760, height: 700)
 }

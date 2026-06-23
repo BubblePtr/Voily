@@ -10,7 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !isRunningInXcodePreview() else { return }
-        try? FileManager.default.removeItem(atPath: "/tmp/voily.log")
         debugLog("AppDelegate.applicationDidFinishLaunching")
         guard !isRunningUnderXCTest() else {
             debugLog("AppDelegate.applicationDidFinishLaunching skipping app startup under XCTest")
