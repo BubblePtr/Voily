@@ -82,6 +82,19 @@ final class DiagnosticFeedbackReportTests: XCTestCase {
         XCTAssertNil(signal)
     }
 
+    func testOnlineTelemetryMapperDropsSensitiveMessages() {
+        let signal = DiagnosticOnlineTelemetryMapper.signal(
+            for: DiagnosticEvent(
+                severity: .warning,
+                category: "AudioCapture",
+                message: "engine_start_failed at /Users/alice/private-model",
+                metadata: ["provider": "senseVoice"]
+            )
+        )
+
+        XCTAssertNil(signal)
+    }
+
     func testDiagnosticReportMarkdownIncludesSafeSystemAndSettingsSummary() {
         let report = DiagnosticReportContext(
             generatedAt: Date(timeIntervalSince1970: 1_779_993_600),

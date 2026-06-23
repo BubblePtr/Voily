@@ -24,7 +24,7 @@ struct LiveTelemetryDeckSignalTransport: TelemetryDeckSignalTransport {
 final class TelemetryDeckDiagnosticsClient: DiagnosticEventSink, @unchecked Sendable {
     private let appID: String
     private let transport: any TelemetryDeckSignalTransport
-    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "dev.kieranzhang.voily.telemetry-diagnostics")
     private var hasInitialized = false
     private var isEnabled = false
 
@@ -37,31 +37,24 @@ final class TelemetryDeckDiagnosticsClient: DiagnosticEventSink, @unchecked Send
     }
 
     func configure(isEnabled: Bool) {
-        let shouldInitialize: Bool
-        lock.lock()
-        self.isEnabled = isEnabled
-        shouldInitialize = isEnabled && !hasInitialized
-        if shouldInitialize {
+        queue.sync {
+            self.isEnabled = isEnabled
+            guard isEnabled, !hasInitialized else { return }
+
             hasInitialized = true
+            transport.initialize(appID: appID)
         }
-        lock.unlock()
-
-        guard shouldInitialize else { return }
-
-        transport.initialize(appID: appID)
     }
 
     func recordDiagnosticEvent(_ event: DiagnosticEvent) {
-        lock.lock()
-        let shouldSend = isEnabled
-        lock.unlock()
-
-        guard shouldSend,
-              let signal = DiagnosticOnlineTelemetryMapper.signal(for: event)
-        else {
+        guard let signal = DiagnosticOnlineTelemetryMapper.signal(for: event) else {
             return
         }
 
-        transport.signal(signal.name, parameters: signal.parameters)
+        queue.sync {
+            guard isEnabled else { return }
+
+            transport.signal(signal.name, parameters: signal.parameters)
+        }
     }
 }

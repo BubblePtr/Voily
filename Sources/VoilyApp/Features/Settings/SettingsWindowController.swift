@@ -2458,6 +2458,12 @@ struct DiagnosticFeedbackSheetPayload: Identifiable, Equatable {
     var preview: DiagnosticReportPreview {
         DiagnosticReportPreview.make(for: context)
     }
+
+    static func == (lhs: DiagnosticFeedbackSheetPayload, rhs: DiagnosticFeedbackSheetPayload) -> Bool {
+        lhs.context == rhs.context
+            && lhs.markdown == rhs.markdown
+            && lhs.reportFileURL == rhs.reportFileURL
+    }
 }
 
 private struct DiagnosticFeedbackPreviewSheet: View {

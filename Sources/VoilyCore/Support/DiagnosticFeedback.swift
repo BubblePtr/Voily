@@ -330,15 +330,17 @@ public enum DiagnosticOnlineTelemetryMapper {
 
     public static func signal(for event: DiagnosticEvent) -> DiagnosticOnlineTelemetrySignal? {
         guard allowedCategories.contains(event.category),
-              let categoryComponent = signalComponent(event.category),
-              let messageComponent = signalComponent(event.message)
+              let sanitizedCategory = DiagnosticReportSanitizer.sanitizedValue(event.category),
+              let sanitizedMessage = DiagnosticReportSanitizer.sanitizedValue(event.message),
+              let categoryComponent = signalComponent(sanitizedCategory),
+              let messageComponent = signalComponent(sanitizedMessage)
         else {
             return nil
         }
 
         var parameters: [String: String] = [
-            "category": event.category,
-            "message": event.message,
+            "category": sanitizedCategory,
+            "message": sanitizedMessage,
             "severity": event.severity.rawValue,
         ]
 
@@ -414,7 +416,7 @@ private enum DiagnosticReportSanitizer {
             .sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
     }
 
-    private static func sanitizedValue(_ value: String) -> String? {
+    static func sanitizedValue(_ value: String) -> String? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 

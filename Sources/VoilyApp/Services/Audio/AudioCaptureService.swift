@@ -695,7 +695,12 @@ final class AudioCaptureService {
         }
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw error
+        }
         isRunning = true
         activeFormatSummary = formatSummary
         return formatSummary

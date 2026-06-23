@@ -76,6 +76,25 @@ final class SettingsWindowCommandsTests: XCTestCase {
         XCTAssertEqual(payload.preview.generatedAt, "2026-05-28T18:40:00Z")
     }
 
+    func testFeedbackSheetPayloadEqualityIgnoresGeneratedIdentity() {
+        let context = DiagnosticReportContext(
+            generatedAt: Date(timeIntervalSince1970: 1_779_993_600),
+            app: ["Version": "0.1.6"],
+            system: ["Architecture": "arm64"],
+            permissions: [:],
+            settings: [:],
+            microphone: [:],
+            recentEvents: []
+        )
+        let reportFileURL = URL(fileURLWithPath: "/tmp/Voily-Diagnostic-20260528-184000.md")
+
+        let lhs = DiagnosticFeedbackSheetPayload(context: context, reportFileURL: reportFileURL)
+        let rhs = DiagnosticFeedbackSheetPayload(context: context, reportFileURL: reportFileURL)
+
+        XCTAssertNotEqual(lhs.id, rhs.id)
+        XCTAssertEqual(lhs, rhs)
+    }
+
     func testDiagnosticPreviewAppSectionUsesWindowIcon() {
         XCTAssertEqual(DiagnosticPreviewSectionStyle.iconName(for: "App"), "macwindow")
     }
@@ -116,6 +135,24 @@ final class SettingsWindowCommandsTests: XCTestCase {
                 ),
             ]
         )
+    }
+
+    func testTelemetryDiagnosticsClientStopsSendingAfterDisable() {
+        let transport = RecordingTelemetryDeckSignalTransport()
+        let client = TelemetryDeckDiagnosticsClient(appID: "test-app-id", transport: transport)
+
+        client.configure(isEnabled: true)
+        client.recordDiagnosticEvent(
+            DiagnosticEvent(severity: .info, category: "AppLifecycle", message: "app_controller_started")
+        )
+
+        client.configure(isEnabled: false)
+        client.recordDiagnosticEvent(
+            DiagnosticEvent(severity: .info, category: "AudioCapture", message: "recording_started")
+        )
+
+        XCTAssertEqual(transport.initializedAppIDs, ["test-app-id"])
+        XCTAssertEqual(transport.signals.map(\.name), ["voily.app_lifecycle.app_controller_started"])
     }
 }
 
