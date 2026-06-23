@@ -676,6 +676,7 @@ public final class AppSettings {
         static let modelSettingsSnapshot = "modelSettingsSnapshot"
         static let isEasterEggUnlocked = "isEasterEggUnlocked"
         static let selectedAppIconVariant = "selectedAppIconVariant"
+        static let anonymousDiagnosticsEnabled = "anonymousDiagnosticsEnabled"
 
         static let legacyLLMEnabled = "llmEnabled"
         static let legacyLLMBaseURL = "llmBaseURL"
@@ -786,6 +787,13 @@ public final class AppSettings {
         }
     }
 
+    public var anonymousDiagnosticsEnabled: Bool {
+        didSet {
+            defaults.set(anonymousDiagnosticsEnabled, forKey: Keys.anonymousDiagnosticsEnabled)
+            flushDefaults()
+        }
+    }
+
     private var glossaryState: GlossarySettingsSnapshot {
         didSet {
             persistGlossaryState()
@@ -824,8 +832,10 @@ public final class AppSettings {
         self.selectedAppIconVariant = AppIconVariant(
             rawValue: defaults.string(forKey: Keys.selectedAppIconVariant) ?? AppIconVariant.default.rawValue
         ) ?? .default
+        self.anonymousDiagnosticsEnabled = defaults.object(forKey: Keys.anonymousDiagnosticsEnabled) as? Bool ?? false
 
         syncAppInterfaceLanguage()
+        defaults.set(anonymousDiagnosticsEnabled, forKey: Keys.anonymousDiagnosticsEnabled)
         persistSnapshot()
         persistGlossaryState()
         syncLegacyGlossaryEntries()

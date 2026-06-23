@@ -84,9 +84,11 @@ DeepSeek 的默认 Base URL 是 `https://api.deepseek.com`，默认模型是 `de
 ## 5. 权限与系统集成
 
 - **麦克风**：录音前必须取得，由 `PermissionCoordinator` 负责状态读取和首次系统弹窗请求；设置页失败修复入口由 `MicrophonePermissionGuide` 通过 PermissionFlow 打开系统设置。
+- **麦克风音量测试**：输入设置页使用独立的 `MicrophoneLevelProbe` 做本地电平检测，只启动自己的 `AVAudioEngine` 并显示 RMS 音量，不进入 `AudioCaptureService`、ASR provider 或网络路径。
 - **辅助功能（Accessibility）**：全局触发键监听和粘贴注入需要。`AccessibilityPermissionGuide` 通过 PermissionFlow 打开辅助功能设置，并把当前 App 作为建议授权对象传给引导面板。
 - **权限状态 UI**：`SettingsPermissionSnapshot` 表示麦克风 / 辅助功能状态，`SettingsPermissionCard` 在输入设置页提供完整修复入口；首页只显示状态胶囊和缺失权限 banner，把交互引导回输入设置页。
 - **刷新策略**：权限状态只在相关页面 active 时轻量轮询，用户从系统设置授权后会自动刷新；手动「重新检查」仍保留。
+- **诊断反馈**：关于页的「发送反馈」由用户主动触发，先生成只读诊断预览；用户可复制 Markdown 给 Agent，或直接打开 GitHub 创建 issue。`DiagnosticEventStore` 跨启动保留最近 200 条结构化事件，写入用户 Application Support 下的滚动诊断文件；`DiagnosticReportFormatter` 会脱敏报告内容，默认不导出音频、转写文本、剪贴板内容、API key、设备 UID、完整路径或 raw 系统日志。
 - **本地调试准备**：`make prepare-debug` 会先重置相关权限，并注销、移除已安装副本，再安装并启动调试构建，便于从 release / Developer ID 版本切换到本地 debug 版本。
 - **菜单栏 / Dock**：菜单栏常驻，Dock 图标可选；关闭设置窗口不退出 app（见 `AppController`）。
 

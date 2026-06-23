@@ -137,6 +137,7 @@ final class AppController: NSObject {
     private let textInjectionService = TextInjectionService()
     private let llmRefinementService = LLMRefinementService()
     private let audioOutputMuteService = SystemAudioOutputMuteService()
+    private let telemetryDiagnosticsClient = TelemetryDeckDiagnosticsClient()
     private let injectedASRCaptureSessionFactory: (any ASRCaptureSessionBuilding)?
 
     private var statusItem: NSStatusItem?
@@ -158,6 +159,7 @@ final class AppController: NSObject {
     private var currentAudioOutputMuteToken: AudioOutputMuteInterruptionToken?
     private var realtimePartialDisplayThrottle = PartialTranscriptDisplayThrottle()
     private var realtimePartialFlushTask: Task<Void, Never>?
+    private var audioCaptureDiagnostics = AudioCaptureDiagnosticsTracker()
     private var hasStopped = false
     private var hasStartedStartupPermissionGuidance = false
     private var hasCompletedInitialSettingsWindowAppearance = false
@@ -210,9 +212,13 @@ final class AppController: NSObject {
 
     func start() {
         debugLog("AppController.start()")
+        configureOnlineDiagnostics()
+        DiagnosticEventStore.shared.setEventSinks([telemetryDiagnosticsClient])
+        DiagnosticEventStore.shared.record(category: "AppLifecycle", message: "app_controller_started")
         configureMainMenu()
         configureStatusItem()
         observeAppInterfaceLanguagePreference()
+        observeAnonymousDiagnosticsPreference()
         observeDockIconPreference()
         observeAppIconPreference()
         observeTriggerKeyPreference()
@@ -228,6 +234,8 @@ final class AppController: NSObject {
         hasStopped = true
 
         debugLog("AppController.stop()")
+        DiagnosticEventStore.shared.record(category: "AppLifecycle", message: "app_controller_stopped")
+        DiagnosticEventStore.shared.setEventSinks([])
         if let appInterfaceLanguageObserver {
             NotificationCenter.default.removeObserver(appInterfaceLanguageObserver)
             self.appInterfaceLanguageObserver = nil
@@ -278,6 +286,11 @@ final class AppController: NSObject {
 
     private func configureAccessibilityFeatures() {
         debugLog("configureAccessibilityFeatures trusted=\(permissionCoordinator.isAccessibilityTrusted)")
+        DiagnosticEventStore.shared.record(
+            category: "Permissions",
+            message: "accessibility_status",
+            metadata: ["trusted": permissionCoordinator.isAccessibilityTrusted ? "yes" : "no"]
+        )
         guard permissionCoordinator.isAccessibilityTrusted else {
             debugLog("Accessibility not trusted yet, prompting and waiting")
             openAccessibilityPermissionGuideAndWaitForGrant()
@@ -297,6 +310,11 @@ final class AppController: NSObject {
     private func requestMicrophonePermissionAtLaunchIfNeeded() async {
         let status = permissionCoordinator.microphoneAuthorizationStatus
         debugLog("requestMicrophonePermissionAtLaunchIfNeeded status=\(status.rawValue)")
+        DiagnosticEventStore.shared.record(
+            category: "Permissions",
+            message: "microphone_status",
+            metadata: ["status": status.diagnosticValue]
+        )
 
         switch status {
         case .authorized:
@@ -305,6 +323,12 @@ final class AppController: NSObject {
             NSApp.activate(ignoringOtherApps: true)
             let granted = await permissionCoordinator.requestMicrophoneIfNeeded()
             debugLog("Startup microphone permission granted=\(granted)")
+            DiagnosticEventStore.shared.record(
+                severity: granted ? .info : .warning,
+                category: "Permissions",
+                message: "microphone_request_completed",
+                metadata: ["granted": granted ? "yes" : "no"]
+            )
             if !granted {
                 await showPermissionGuidance("Enable Microphone access in System Settings to start recording.")
             }
@@ -326,6 +350,23 @@ final class AppController: NSObject {
         }
 
         applyDockIconVisibility()
+    }
+
+    private func observeAnonymousDiagnosticsPreference() {
+        withObservationTracking {
+            _ = settings.anonymousDiagnosticsEnabled
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.configureOnlineDiagnostics()
+                self?.observeAnonymousDiagnosticsPreference()
+            }
+        }
+
+        configureOnlineDiagnostics()
+    }
+
+    private func configureOnlineDiagnostics() {
+        telemetryDiagnosticsClient.configure(isEnabled: settings.anonymousDiagnosticsEnabled)
     }
 
     private func observeAppIconPreference() {
@@ -606,6 +647,7 @@ final class AppController: NSObject {
         triggerKeyMonitor.setSessionMode(triggerKeySessionMode)
         triggerKeyMonitor.onDictationStart = { [weak self] in
             debugLog("Trigger key dictation start callback")
+            DiagnosticEventStore.shared.record(category: "TriggerKey", message: "dictation_start")
             Task { @MainActor in
                 await self?.beginRecording(mode: .dictation)
             }
@@ -613,6 +655,7 @@ final class AppController: NSObject {
 
         triggerKeyMonitor.onDictationFinish = { [weak self] in
             debugLog("Trigger key dictation finish callback")
+            DiagnosticEventStore.shared.record(category: "TriggerKey", message: "dictation_finish")
             Task { @MainActor in
                 await self?.finishRecording()
             }
@@ -620,6 +663,7 @@ final class AppController: NSObject {
 
         triggerKeyMonitor.onQuickTranslation = { [weak self] in
             debugLog("Trigger key quick translation callback")
+            DiagnosticEventStore.shared.record(category: "TriggerKey", message: "quick_translation_start")
             Task { @MainActor in
                 await self?.beginRecording(mode: .quickTranslationZhToEn)
             }
@@ -687,6 +731,14 @@ final class AppController: NSObject {
     private func beginRecording(mode: CaptureSessionMode) async {
         guard currentPhase == .idle else { return }
         debugLog("beginRecording mode=\(mode.debugName)")
+        DiagnosticEventStore.shared.record(
+            category: "AudioCapture",
+            message: "recording_requested",
+            metadata: [
+                "mode": mode.debugName,
+                "provider": settings.selectedASRProvider.rawValue,
+            ]
+        )
         if mode == .quickTranslationZhToEn, !settings.isTextRefinementConfigured {
             triggerKeyMonitor.setSessionMode(.idle)
             await showTransientMessage(AppLocalization.localized("Set up a text model in Settings first."))
@@ -695,6 +747,12 @@ final class AppController: NSObject {
 
         guard await ensureRecordingPermissions(for: settings.selectedASRProvider) else {
             triggerKeyMonitor.setSessionMode(.idle)
+            DiagnosticEventStore.shared.record(
+                severity: .warning,
+                category: "AudioCapture",
+                message: "recording_permission_blocked",
+                metadata: ["provider": settings.selectedASRProvider.rawValue]
+            )
             return
         }
 
@@ -715,6 +773,7 @@ final class AppController: NSObject {
         currentPartialCount = 0
         currentCaptureAppendError = nil
         realtimeAppendCounter.reset()
+        audioCaptureDiagnostics.reset()
         activeASRSession = nil
         triggerKeyMonitor.setSessionMode(mode == .dictation ? .dictating : .translating)
         setOverlay(text: "", rmsLevel: 0, phase: .recording)
@@ -733,13 +792,17 @@ final class AppController: NSObject {
             )
             self.activeASRSession = activeASRSession
             debugLog("Recording with ASR provider=\(activeASRSession.provider.rawValue)")
+            let diagnosticsContext = AudioCaptureDiagnosticsContext(
+                mode: mode.debugName,
+                provider: activeASRSession.provider.rawValue
+            )
             try await activeASRSession.session.start { [weak self] partialText in
                 Task { @MainActor in
                     self?.handleRealtimePartialText(partialText)
                 }
             }
 
-            try audioCaptureService.start(
+            let formatSummary = try audioCaptureService.start(
                 inputDeviceUID: settings.preferredMicrophoneUID
             ) { [weak self, appendCounter = realtimeAppendCounter, provider = activeASRSession.provider] buffer in
                 appendCounter.increment()
@@ -752,17 +815,48 @@ final class AppController: NSObject {
                         self.recordCaptureAppendErrorIfNeeded(error, provider: provider)
                     }
                 }
-            } onLevel: { [weak self] level in
+            } onLevel: { [weak self, diagnosticsContext] bufferSummary in
                 Task { @MainActor in
-                    self?.updateRMS(level)
+                    guard let self else { return }
+                    self.recordDiagnosticEvents(
+                        self.audioCaptureDiagnostics.observeAudioBuffer(
+                            bufferSummary,
+                            context: diagnosticsContext
+                        )
+                    )
+                    self.updateRMS(bufferSummary.level)
                 }
             }
+            DiagnosticEventStore.shared.record(
+                audioCaptureDiagnostics.recordingStarted(
+                    format: formatSummary,
+                    context: diagnosticsContext
+                )
+            )
+            DiagnosticEventStore.shared.record(
+                category: "AudioCapture",
+                message: "recording_started",
+                metadata: [
+                    "mode": mode.debugName,
+                    "provider": activeASRSession.provider.rawValue,
+                ]
+            )
         } catch {
             NSLog("Recording start failed: \(error.localizedDescription)")
+            DiagnosticEventStore.shared.record(
+                severity: .error,
+                category: "AudioCapture",
+                message: "recording_start_failed",
+                metadata: [
+                    "provider": settings.selectedASRProvider.rawValue,
+                    "errorType": String(describing: type(of: error)),
+                ]
+            )
             await activeASRSession?.session.cancel()
             activeASRSession = nil
             currentCaptureAppendError = nil
             realtimeAppendCounter.reset()
+            audioCaptureDiagnostics.reset()
             await restoreAudioOutputIfNeeded()
             currentSessionMode = nil
             currentOverlayControls = .none
@@ -777,6 +871,11 @@ final class AppController: NSObject {
         guard currentPhase == .recording || currentPhase == .recordingPartial else { return }
         guard let sessionMode = currentSessionMode else { return }
         debugLog("finishRecording mode=\(sessionMode.debugName)")
+        DiagnosticEventStore.shared.record(
+            category: "AudioCapture",
+            message: "recording_finish_requested",
+            metadata: ["mode": sessionMode.debugName]
+        )
         triggerKeyMonitor.setSessionMode(.suspended)
 
         setOverlay(text: currentText, rmsLevel: smoothedRMS, phase: .transcribing)
@@ -787,11 +886,31 @@ final class AppController: NSObject {
         let recognizedText = recognitionOutcome.text
         currentText = recognizedText
         let endedAt = Date()
+        recordAudioCaptureFinishIfNeeded(
+            context: AudioCaptureDiagnosticsContext(
+                mode: sessionMode.debugName,
+                provider: recognitionOutcome.provider.rawValue
+            )
+        )
 
         guard !recognizedText.isEmpty else {
+            DiagnosticEventStore.shared.record(
+                severity: .warning,
+                category: "ASR",
+                message: "recognition_empty",
+                metadata: ["provider": recognitionOutcome.provider.rawValue]
+            )
             await cleanupCurrentSession(hideOverlay: true)
             return
         }
+        DiagnosticEventStore.shared.record(
+            category: "ASR",
+            message: "recognition_completed",
+            metadata: [
+                "provider": recognitionOutcome.provider.rawValue,
+                "source": recognitionOutcome.source,
+            ]
+        )
 
         let finalText: String
         let didApplyTextProcessing: Bool
@@ -865,9 +984,17 @@ final class AppController: NSObject {
         }
         if injectionResult != .success {
             NSLog("Text injection finished with result: \(String(describing: injectionResult))")
+            DiagnosticEventStore.shared.record(
+                severity: .error,
+                category: "TextInjection",
+                message: "text_injection_failed",
+                metadata: ["result": String(describing: injectionResult)]
+            )
             if injectionResult == .accessibilityDenied {
                 openAccessibilityPermissionGuideAndWaitForGrant()
             }
+        } else {
+            DiagnosticEventStore.shared.record(category: "TextInjection", message: "text_injection_completed")
         }
 
         try? await Task.sleep(for: .milliseconds(150))
@@ -904,6 +1031,7 @@ final class AppController: NSObject {
     private func cancelCurrentSession() async {
         guard currentSessionMode == .quickTranslationZhToEn else { return }
         debugLog("cancelCurrentSession()")
+        DiagnosticEventStore.shared.record(category: "AudioCapture", message: "recording_cancelled")
         triggerKeyMonitor.setSessionMode(.suspended)
         audioCaptureService.stop()
         await cleanupCurrentSession(hideOverlay: true)
@@ -917,6 +1045,7 @@ final class AppController: NSObject {
         activeASRSession = nil
         resetRealtimePartialDisplayState()
         await restoreAudioOutputIfNeeded()
+        audioCaptureDiagnostics.reset()
 
         currentSessionMode = nil
         currentFrontApplicationMetadata = nil
@@ -1094,6 +1223,26 @@ final class AppController: NSObject {
             currentCaptureAppendError = error
         }
         debugLog("ASR capture append failed provider=\(provider.rawValue) error=\(error.localizedDescription)")
+        DiagnosticEventStore.shared.record(
+            severity: .error,
+            category: "ASR",
+            message: "capture_append_failed",
+            metadata: [
+                "provider": provider.rawValue,
+                "errorType": String(describing: type(of: error)),
+            ]
+        )
+    }
+
+    private func recordDiagnosticEvents(_ events: [DiagnosticEvent]) {
+        for event in events {
+            DiagnosticEventStore.shared.record(event)
+        }
+    }
+
+    private func recordAudioCaptureFinishIfNeeded(context: AudioCaptureDiagnosticsContext) {
+        guard let event = audioCaptureDiagnostics.finish(context: context) else { return }
+        DiagnosticEventStore.shared.record(event)
     }
 
     private func applyPartialTextToOverlay(_ partialText: String) {
@@ -1113,8 +1262,15 @@ final class AppController: NSObject {
     }
 
     private func handleRealtimePartialText(_ partialText: String) {
+        let trimmed = partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let context = currentAudioCaptureDiagnosticsContext(),
+           let event = audioCaptureDiagnostics.observePartialResult(context: context) {
+            DiagnosticEventStore.shared.record(event)
+        }
+
         let now = CACurrentMediaTime()
-        if let throttledText = realtimePartialDisplayThrottle.push(partialText, at: now) {
+        if let throttledText = realtimePartialDisplayThrottle.push(trimmed, at: now) {
             realtimePartialFlushTask?.cancel()
             realtimePartialFlushTask = nil
             applyPartialTextToOverlay(throttledText)
@@ -1122,6 +1278,15 @@ final class AppController: NSObject {
         }
 
         scheduleRealtimePartialFlushIfNeeded(now: now)
+    }
+
+    private func currentAudioCaptureDiagnosticsContext() -> AudioCaptureDiagnosticsContext? {
+        guard let currentSessionMode else { return nil }
+        let provider = activeASRSession?.provider ?? settings.selectedASRProvider
+        return AudioCaptureDiagnosticsContext(
+            mode: currentSessionMode.debugName,
+            provider: provider.rawValue
+        )
     }
 
     private func scheduleRealtimePartialFlushIfNeeded(now: TimeInterval) {
