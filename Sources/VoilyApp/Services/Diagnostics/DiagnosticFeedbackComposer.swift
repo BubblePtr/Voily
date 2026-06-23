@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import VoilyCore
 
-struct DiagnosticSystemInfo: Equatable {
+struct DiagnosticSystemInfo: Equatable, Sendable {
     let macOSVersion: String
     let systemBuild: String
     let architecture: String
@@ -44,6 +44,105 @@ struct DiagnosticSystemInfo: Equatable {
     }
 }
 
+struct DiagnosticFeedbackSettingsSnapshot: Equatable, Sendable {
+    let asrProviderName: String
+    let asrMode: String
+    let asrModel: String
+    let textRefinementEnabled: Bool
+    let textProviderName: String
+    let textModel: String
+    let systemAudioMutingEnabled: Bool
+    let triggerKey: String
+    let enabledSkills: String
+    let preferredMicrophoneUID: String?
+
+    @MainActor
+    init(settings: AppSettings) {
+        let selectedASRProvider = settings.selectedASRProvider
+        let selectedASRConfig = settings.selectedASRConfig
+        let selectedTextProvider = settings.selectedTextProvider
+        let selectedTextConfig = settings.textRefinementConfig(for: selectedTextProvider)
+
+        self.asrProviderName = selectedASRProvider.displayName
+        self.asrMode = selectedASRProvider.category.rawValue
+        self.asrModel = selectedASRConfig.safeModelSummary(for: selectedASRProvider)
+        self.textRefinementEnabled = settings.textRefinementEnabled
+        self.textProviderName = selectedTextProvider.displayName
+        self.textModel = selectedTextConfig.model.diagnosticTrimmedNonEmpty ?? "-"
+        self.systemAudioMutingEnabled = settings.interruptSystemMediaPlayback
+        self.triggerKey = settings.triggerKey.rawValue
+        self.enabledSkills = settings.enabledDictationSkills.map(\.rawValue).sorted().joined(separator: ", ").diagnosticTrimmedNonEmpty ?? "none"
+        self.preferredMicrophoneUID = settings.preferredMicrophoneUID
+    }
+}
+
+struct DiagnosticFeedbackReportPreparation: Equatable, Sendable {
+    let context: DiagnosticReportContext
+    let markdown: String
+    let reportFileURL: URL?
+    let fileWriteErrorType: String?
+}
+
+struct DiagnosticFeedbackReportPreparer: Sendable {
+    typealias InputDeviceLoader = @Sendable () -> [AudioInputDevice]
+    typealias SystemInfoLoader = @Sendable () -> DiagnosticSystemInfo
+    typealias ReportWriter = @Sendable (_ markdown: String, _ generatedAt: Date) throws -> URL
+
+    private let loadInputDevices: InputDeviceLoader
+    private let loadSystemInfo: SystemInfoLoader
+    private let writeReport: ReportWriter
+
+    init(
+        loadInputDevices: @escaping InputDeviceLoader = { AudioInputDeviceCatalog().availableInputDevices() },
+        loadSystemInfo: @escaping SystemInfoLoader = { DiagnosticSystemInfo.live() },
+        writeReport: @escaping ReportWriter = { markdown, generatedAt in
+            try DiagnosticReportFileWriter.write(markdown: markdown, generatedAt: generatedAt)
+        }
+    ) {
+        self.loadInputDevices = loadInputDevices
+        self.loadSystemInfo = loadSystemInfo
+        self.writeReport = writeReport
+    }
+
+    func prepare(
+        settingsSnapshot: DiagnosticFeedbackSettingsSnapshot,
+        versionInfo: AppVersionInfo,
+        updateCheckConfigured: Bool,
+        permissionSnapshot: SettingsPermissionSnapshot,
+        recentEvents: [DiagnosticEvent]
+    ) async -> DiagnosticFeedbackReportPreparation {
+        await Task.detached(priority: .userInitiated) {
+            let context = DiagnosticFeedbackComposer.makeReportContext(
+                settingsSnapshot: settingsSnapshot,
+                versionInfo: versionInfo,
+                updateCheckConfigured: updateCheckConfigured,
+                permissionSnapshot: permissionSnapshot,
+                inputDevices: loadInputDevices(),
+                systemInfo: loadSystemInfo(),
+                recentEvents: recentEvents
+            )
+            let markdown = DiagnosticReportFormatter.markdown(for: context)
+
+            do {
+                let reportFileURL = try writeReport(markdown, context.generatedAt)
+                return DiagnosticFeedbackReportPreparation(
+                    context: context,
+                    markdown: markdown,
+                    reportFileURL: reportFileURL,
+                    fileWriteErrorType: nil
+                )
+            } catch {
+                return DiagnosticFeedbackReportPreparation(
+                    context: context,
+                    markdown: markdown,
+                    reportFileURL: nil,
+                    fileWriteErrorType: String(describing: type(of: error))
+                )
+            }
+        }.value
+    }
+}
+
 enum DiagnosticFeedbackComposer {
     static let repositoryURL = URL(string: "https://github.com/BubblePtr/Voily")!
 
@@ -57,9 +156,26 @@ enum DiagnosticFeedbackComposer {
         systemInfo: DiagnosticSystemInfo,
         recentEvents: [DiagnosticEvent]
     ) -> DiagnosticReportContext {
-        let selectedASRConfig = settings.selectedASRConfig
-        let selectedTextConfig = settings.textRefinementConfig(for: settings.selectedTextProvider)
+        makeReportContext(
+            settingsSnapshot: DiagnosticFeedbackSettingsSnapshot(settings: settings),
+            versionInfo: versionInfo,
+            updateCheckConfigured: updateCheckConfigured,
+            permissionSnapshot: permissionSnapshot,
+            inputDevices: inputDevices,
+            systemInfo: systemInfo,
+            recentEvents: recentEvents
+        )
+    }
 
+    static func makeReportContext(
+        settingsSnapshot: DiagnosticFeedbackSettingsSnapshot,
+        versionInfo: AppVersionInfo,
+        updateCheckConfigured: Bool,
+        permissionSnapshot: SettingsPermissionSnapshot,
+        inputDevices: [AudioInputDevice],
+        systemInfo: DiagnosticSystemInfo,
+        recentEvents: [DiagnosticEvent]
+    ) -> DiagnosticReportContext {
         return DiagnosticReportContext(
             app: [
                 "Name": versionInfo.displayName,
@@ -79,18 +195,18 @@ enum DiagnosticFeedbackComposer {
                 "Accessibility": permissionSnapshot.accessibility.diagnosticValue,
             ],
             settings: [
-                "ASR Provider": settings.selectedASRProvider.displayName,
-                "ASR Mode": settings.selectedASRProvider.category.rawValue,
-                "ASR Model": selectedASRConfig.safeModelSummary(for: settings.selectedASRProvider),
-                "Text Refinement": settings.textRefinementEnabled ? "enabled" : "disabled",
-                "Text Provider": settings.selectedTextProvider.displayName,
-                "Text Model": selectedTextConfig.model.diagnosticTrimmedNonEmpty ?? "-",
-                "System Audio Muting": settings.interruptSystemMediaPlayback ? "enabled" : "disabled",
-                "Trigger Key": settings.triggerKey.rawValue,
-                "Enabled Skills": settings.enabledDictationSkills.map(\.rawValue).sorted().joined(separator: ", ").diagnosticTrimmedNonEmpty ?? "none",
+                "ASR Provider": settingsSnapshot.asrProviderName,
+                "ASR Mode": settingsSnapshot.asrMode,
+                "ASR Model": settingsSnapshot.asrModel,
+                "Text Refinement": settingsSnapshot.textRefinementEnabled ? "enabled" : "disabled",
+                "Text Provider": settingsSnapshot.textProviderName,
+                "Text Model": settingsSnapshot.textModel,
+                "System Audio Muting": settingsSnapshot.systemAudioMutingEnabled ? "enabled" : "disabled",
+                "Trigger Key": settingsSnapshot.triggerKey,
+                "Enabled Skills": settingsSnapshot.enabledSkills,
             ],
             microphone: microphoneSummary(
-                preferredUID: settings.preferredMicrophoneUID,
+                preferredUID: settingsSnapshot.preferredMicrophoneUID,
                 inputDevices: inputDevices
             ),
             recentEvents: recentEvents

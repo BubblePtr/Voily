@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import VoilyCore
 
-enum SettingsPermissionState: Equatable {
+enum SettingsPermissionState: Equatable, Sendable {
     case granted
     case needsRequest
     case needsSettings
@@ -74,7 +74,7 @@ enum SettingsPermissionState: Equatable {
     }
 }
 
-struct SettingsPermissionSnapshot: Equatable {
+struct SettingsPermissionSnapshot: Equatable, Sendable {
     let microphone: SettingsPermissionState
     let accessibility: SettingsPermissionState
 

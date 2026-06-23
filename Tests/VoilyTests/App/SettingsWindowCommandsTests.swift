@@ -29,6 +29,24 @@ final class SettingsWindowCommandsTests: XCTestCase {
         XCTAssertEqual(MicrophoneLevelMeterStyle.width, 260)
     }
 
+    @MainActor
+    func testMicrophoneLevelTestModelDoesNotRetainItselfThroughProbeCallback() {
+        let probe = RetainingMicrophoneLevelProbe()
+        weak var weakModel: MicrophoneLevelTestModel?
+
+        do {
+            let model = MicrophoneLevelTestModel(levelProbe: probe)
+            weakModel = model
+            model.start(preferredMicrophoneUID: nil)
+
+            XCTAssertTrue(model.isTestingLevel)
+            XCTAssertNotNil(probe.onLevel)
+        }
+
+        XCTAssertNil(weakModel)
+        XCTAssertEqual(probe.stopCallCount, 2)
+    }
+
     func testFeedbackPreviewActionLocalizations() {
         XCTAssertEqual(
             AppLocalization.localized("复制为 Markdown", languageCode: AppInterfaceLanguage.english.rawValue),
@@ -159,6 +177,22 @@ final class SettingsWindowCommandsTests: XCTestCase {
 private struct RecordingTelemetryDeckSignal: Equatable {
     let name: String
     let parameters: [String: String]
+}
+
+private final class RetainingMicrophoneLevelProbe: MicrophoneLevelProbeControlling, @unchecked Sendable {
+    var isRunning = false
+    var onLevel: ((Float) -> Void)?
+    var stopCallCount = 0
+
+    func start(inputDeviceUID: String?, onLevel: @escaping (Float) -> Void) throws {
+        self.onLevel = onLevel
+        isRunning = true
+    }
+
+    func stop() {
+        stopCallCount += 1
+        isRunning = false
+    }
 }
 
 private final class RecordingTelemetryDeckSignalTransport: TelemetryDeckSignalTransport, @unchecked Sendable {

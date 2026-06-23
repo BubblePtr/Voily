@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import VoilyCore
 
@@ -2256,6 +2257,8 @@ private struct AboutSettingsPage: View {
 
     @State private var feedbackSheetPayload: DiagnosticFeedbackSheetPayload?
     @State private var feedbackStatusText: String?
+    @State private var feedbackPreparationTask: Task<Void, Never>?
+    @State private var isPreparingFeedbackReport = false
 
     var body: some View {
         let versionInfo = appUpdater.versionInfo
@@ -2305,6 +2308,7 @@ private struct AboutSettingsPage: View {
                             Label(AppLocalization.localized("发送反馈…"), systemImage: "ladybug")
                         }
                         .controlSize(.regular)
+                        .disabled(isPreparingFeedbackReport)
                     }
                 }
 
@@ -2325,6 +2329,11 @@ private struct AboutSettingsPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.hidden)
+        .onDisappear {
+            feedbackPreparationTask?.cancel()
+            feedbackPreparationTask = nil
+            isPreparingFeedbackReport = false
+        }
         .sheet(item: $feedbackSheetPayload) { payload in
             DiagnosticFeedbackPreviewSheet(
                 payload: payload,
@@ -2346,45 +2355,62 @@ private struct AboutSettingsPage: View {
     }
 
     private func prepareFeedbackReport() {
+        guard !isPreparingFeedbackReport else { return }
+
         DiagnosticEventStore.shared.record(
             category: "Feedback",
             message: "feedback_report_prepared"
         )
 
-        let context = DiagnosticFeedbackComposer.makeReportContext(
-            settings: settings,
-            versionInfo: appUpdater.versionInfo,
-            updateCheckConfigured: appUpdater.isUpdateCheckConfigured,
-            permissionSnapshot: permissionActions.loadSnapshot(),
-            inputDevices: AudioInputDeviceCatalog().availableInputDevices(),
-            systemInfo: .live(),
-            recentEvents: DiagnosticEventStore.shared.recentEvents()
-        )
-        let markdown = DiagnosticReportFormatter.markdown(for: context)
-        let reportFileURL: URL?
-        do {
-            let fileURL = try DiagnosticReportFileWriter.write(markdown: markdown, generatedAt: context.generatedAt)
-            reportFileURL = fileURL
-            DiagnosticEventStore.shared.record(
-                category: "Feedback",
-                message: "feedback_report_file_created",
-                metadata: ["filename": fileURL.lastPathComponent]
+        isPreparingFeedbackReport = true
+        feedbackPreparationTask?.cancel()
+
+        let preparer = DiagnosticFeedbackReportPreparer()
+        let settingsSnapshot = DiagnosticFeedbackSettingsSnapshot(settings: settings)
+        let versionInfo = appUpdater.versionInfo
+        let updateCheckConfigured = appUpdater.isUpdateCheckConfigured
+        let permissionSnapshot = permissionActions.loadSnapshot()
+        let recentEvents = DiagnosticEventStore.shared.recentEvents()
+
+        feedbackPreparationTask = Task { @MainActor in
+            let preparation = await preparer.prepare(
+                settingsSnapshot: settingsSnapshot,
+                versionInfo: versionInfo,
+                updateCheckConfigured: updateCheckConfigured,
+                permissionSnapshot: permissionSnapshot,
+                recentEvents: recentEvents
             )
-        } catch {
-            reportFileURL = nil
-            DiagnosticEventStore.shared.record(
-                severity: .warning,
-                category: "Feedback",
-                message: "feedback_report_file_failed",
-                metadata: ["errorType": String(describing: type(of: error))]
+
+            guard !Task.isCancelled else {
+                isPreparingFeedbackReport = false
+                feedbackPreparationTask = nil
+                return
+            }
+
+            if let fileURL = preparation.reportFileURL {
+                DiagnosticEventStore.shared.record(
+                    category: "Feedback",
+                    message: "feedback_report_file_created",
+                    metadata: ["filename": fileURL.lastPathComponent]
+                )
+            } else if let fileWriteErrorType = preparation.fileWriteErrorType {
+                DiagnosticEventStore.shared.record(
+                    severity: .warning,
+                    category: "Feedback",
+                    message: "feedback_report_file_failed",
+                    metadata: ["errorType": fileWriteErrorType]
+                )
+            }
+
+            feedbackStatusText = nil
+            feedbackSheetPayload = DiagnosticFeedbackSheetPayload(
+                context: preparation.context,
+                markdown: preparation.markdown,
+                reportFileURL: preparation.reportFileURL
             )
+            isPreparingFeedbackReport = false
+            feedbackPreparationTask = nil
         }
-        feedbackStatusText = nil
-        feedbackSheetPayload = DiagnosticFeedbackSheetPayload(
-            context: context,
-            markdown: markdown,
-            reportFileURL: reportFileURL
-        )
     }
 
     private func copyFeedbackReportMarkdown() {
@@ -2686,7 +2712,7 @@ private struct GeneralSettingNoteRow: View {
     }
 }
 
-private enum MicrophoneLevelTestStatus {
+enum MicrophoneLevelTestStatus {
     case idle
     case listening
     case detected
@@ -2722,6 +2748,100 @@ private enum MicrophoneLevelTestStatus {
     }
 }
 
+protocol MicrophoneLevelProbeControlling: AnyObject, Sendable {
+    var isRunning: Bool { get }
+
+    func start(inputDeviceUID: String?, onLevel: @escaping (Float) -> Void) throws
+    func stop()
+}
+
+extension MicrophoneLevelProbe: MicrophoneLevelProbeControlling {}
+
+@MainActor
+@Observable
+final class MicrophoneLevelTestModel {
+    private let levelProbe: any MicrophoneLevelProbeControlling
+    private let silenceTimeout: Duration
+
+    private(set) var isTestingLevel = false
+    private(set) var microphoneLevel: Float = 0
+    private(set) var levelStatus: MicrophoneLevelTestStatus = .idle
+
+    @ObservationIgnored private var silenceDetectionTask: Task<Void, Never>?
+
+    init(
+        levelProbe: any MicrophoneLevelProbeControlling = MicrophoneLevelProbe(),
+        silenceTimeout: Duration = .seconds(2)
+    ) {
+        self.levelProbe = levelProbe
+        self.silenceTimeout = silenceTimeout
+    }
+
+    deinit {
+        silenceDetectionTask?.cancel()
+        levelProbe.stop()
+    }
+
+    func toggle(preferredMicrophoneUID: String?) {
+        if isTestingLevel {
+            stop()
+        } else {
+            start(preferredMicrophoneUID: preferredMicrophoneUID)
+        }
+    }
+
+    func start(preferredMicrophoneUID: String?) {
+        stop()
+        microphoneLevel = 0
+        levelStatus = .listening
+
+        do {
+            try levelProbe.start(inputDeviceUID: preferredMicrophoneUID) { [weak self] level in
+                Task { @MainActor in
+                    guard let self else { return }
+
+                    self.microphoneLevel = level
+                    if level >= 0.06 {
+                        self.silenceDetectionTask?.cancel()
+                        self.levelStatus = .detected
+                    }
+                }
+            }
+            isTestingLevel = true
+            scheduleSilenceDetection()
+        } catch {
+            isTestingLevel = false
+            microphoneLevel = 0
+            levelStatus = .unavailable
+        }
+    }
+
+    func stop() {
+        silenceDetectionTask?.cancel()
+        silenceDetectionTask = nil
+        levelProbe.stop()
+        isTestingLevel = false
+        microphoneLevel = 0
+        levelStatus = .idle
+    }
+
+    private func scheduleSilenceDetection() {
+        silenceDetectionTask?.cancel()
+        let timeout = silenceTimeout
+        silenceDetectionTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run { [weak self] in
+                guard let self, self.isTestingLevel else { return }
+                if self.microphoneLevel < 0.03 {
+                    self.levelStatus = .silent
+                }
+            }
+        }
+    }
+}
+
 private struct MicrophoneInputSettingsCard: View {
     @Binding var preferredMicrophoneUID: String?
 
@@ -2729,11 +2849,7 @@ private struct MicrophoneInputSettingsCard: View {
     let onRefresh: () -> Void
 
     private let catalog = AudioInputDeviceCatalog()
-    @State private var levelProbe = MicrophoneLevelProbe()
-    @State private var isTestingLevel = false
-    @State private var microphoneLevel: Float = 0
-    @State private var levelStatus: MicrophoneLevelTestStatus = .idle
-    @State private var silenceDetectionTask: Task<Void, Never>?
+    @State private var levelTestModel = MicrophoneLevelTestModel()
 
     private var isPreferredDeviceMissing: Bool {
         guard let preferredMicrophoneUID else { return false }
@@ -2815,7 +2931,7 @@ private struct MicrophoneInputSettingsCard: View {
 
                         Spacer(minLength: 12)
 
-                        Button(AppLocalization.localized(isTestingLevel ? "停止测试" : "测试麦克风")) {
+                        Button(AppLocalization.localized(levelTestModel.isTestingLevel ? "停止测试" : "测试麦克风")) {
                             toggleLevelTest()
                         }
                         .controlSize(.small)
@@ -2823,9 +2939,9 @@ private struct MicrophoneInputSettingsCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 10) {
-                        MicrophoneLevelMeterView(level: microphoneLevel)
+                        MicrophoneLevelMeterView(level: levelTestModel.microphoneLevel)
 
-                        Text(String(format: "%d%%", Int((microphoneLevel * 100).rounded())))
+                        Text(String(format: "%d%%", Int((levelTestModel.microphoneLevel * 100).rounded())))
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .frame(width: 42, alignment: .trailing)
@@ -2834,17 +2950,17 @@ private struct MicrophoneInputSettingsCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Text(levelStatus.description)
+                    Text(levelTestModel.levelStatus.description)
                         .font(.system(size: 12))
-                        .foregroundStyle(levelStatus.color)
+                        .foregroundStyle(levelTestModel.levelStatus.color)
                 }
             }
         }
         .onChange(of: preferredMicrophoneUID) { _, _ in
-            stopLevelTest()
+            levelTestModel.stop()
         }
         .onDisappear {
-            stopLevelTest()
+            levelTestModel.stop()
         }
     }
 
@@ -2859,55 +2975,7 @@ private struct MicrophoneInputSettingsCard: View {
     }
 
     private func toggleLevelTest() {
-        if isTestingLevel {
-            stopLevelTest()
-        } else {
-            startLevelTest()
-        }
-    }
-
-    private func startLevelTest() {
-        stopLevelTest()
-        microphoneLevel = 0
-        levelStatus = .listening
-
-        do {
-            try levelProbe.start(inputDeviceUID: preferredMicrophoneUID) { level in
-                Task { @MainActor in
-                    microphoneLevel = level
-                    if level >= 0.06 {
-                        silenceDetectionTask?.cancel()
-                        levelStatus = .detected
-                    }
-                }
-            }
-            isTestingLevel = true
-            scheduleSilenceDetection()
-        } catch {
-            isTestingLevel = false
-            microphoneLevel = 0
-            levelStatus = .unavailable
-        }
-    }
-
-    private func stopLevelTest() {
-        silenceDetectionTask?.cancel()
-        silenceDetectionTask = nil
-        levelProbe.stop()
-        isTestingLevel = false
-        microphoneLevel = 0
-        levelStatus = .idle
-    }
-
-    private func scheduleSilenceDetection() {
-        silenceDetectionTask?.cancel()
-        silenceDetectionTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, isTestingLevel else { return }
-            if microphoneLevel < 0.03 {
-                levelStatus = .silent
-            }
-        }
+        levelTestModel.toggle(preferredMicrophoneUID: preferredMicrophoneUID)
     }
 }
 

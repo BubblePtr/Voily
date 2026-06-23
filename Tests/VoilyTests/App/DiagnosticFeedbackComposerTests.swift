@@ -68,6 +68,51 @@ final class DiagnosticFeedbackComposerTests: XCTestCase {
         XCTAssertTrue(markdown.contains("accessibility_missing"))
     }
 
+    func testReportPreparerRunsSlowSourcesOffMainThread() async {
+        let settings = AppSettings(defaults: makeDefaults())
+        settings.selectedASRProvider = .senseVoice
+        let settingsSnapshot = DiagnosticFeedbackSettingsSnapshot(settings: settings)
+        let recorder = ThreadRecordingDiagnosticSource()
+        let reportURL = URL(fileURLWithPath: "/tmp/Voily-Diagnostic-20260528-184000.md")
+
+        let preparer = DiagnosticFeedbackReportPreparer(
+            loadInputDevices: {
+                recorder.record("inputDevices")
+                return [
+                    AudioInputDevice(uid: "builtin", name: "MacBook Pro Microphone", isDefault: true, transport: .builtIn),
+                ]
+            },
+            loadSystemInfo: {
+                recorder.record("systemInfo")
+                return DiagnosticSystemInfo(
+                    macOSVersion: "15.5",
+                    systemBuild: "24F74",
+                    architecture: "arm64",
+                    isAppleSilicon: true
+                )
+            },
+            writeReport: { markdown, _ in
+                recorder.record("writeReport")
+                recorder.markdown = markdown
+                return reportURL
+            }
+        )
+
+        let preparation = await preparer.prepare(
+            settingsSnapshot: settingsSnapshot,
+            versionInfo: AppVersionInfo(displayName: "Voily", shortVersion: "0.1.6", buildNumber: "6"),
+            updateCheckConfigured: true,
+            permissionSnapshot: .allGranted,
+            recentEvents: []
+        )
+
+        XCTAssertEqual(preparation.reportFileURL, reportURL)
+        XCTAssertNil(preparation.fileWriteErrorType)
+        XCTAssertTrue(recorder.markdown.contains("## 环境信息"))
+        XCTAssertEqual(recorder.records.map(\.label), ["inputDevices", "systemInfo", "writeReport"])
+        XCTAssertTrue(recorder.records.allSatisfy { !$0.isMainThread })
+    }
+
     func testIssueDraftTargetsBugIntakeLabels() {
         let draft = DiagnosticFeedbackComposer.makeIssueDraft(reportBody: "body")
 
@@ -123,5 +168,30 @@ final class DiagnosticFeedbackComposerTests: XCTestCase {
             .appendingPathComponent("VoilyDiagnosticFeedbackComposerTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+}
+
+private final class ThreadRecordingDiagnosticSource: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedRecords: [(label: String, isMainThread: Bool)] = []
+    private var recordedMarkdown = ""
+
+    var records: [(label: String, isMainThread: Bool)] {
+        lock.withLock { recordedRecords }
+    }
+
+    var markdown: String {
+        get { lock.withLock { recordedMarkdown } }
+        set {
+            lock.withLock {
+                recordedMarkdown = newValue
+            }
+        }
+    }
+
+    func record(_ label: String) {
+        lock.withLock {
+            recordedRecords.append((label: label, isMainThread: Thread.isMainThread))
+        }
     }
 }

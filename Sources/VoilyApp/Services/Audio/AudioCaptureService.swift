@@ -2,8 +2,8 @@ import AVFoundation
 import CoreAudio
 import VoilyCore
 
-struct AudioInputDevice: Identifiable, Equatable {
-    enum Transport: Equatable {
+struct AudioInputDevice: Identifiable, Equatable, Sendable {
+    enum Transport: Equatable, Sendable {
         case usb
         case builtIn
         case bluetooth
@@ -612,7 +612,7 @@ struct AudioCaptureDiagnosticsTracker {
     }
 }
 
-final class MicrophoneLevelProbe {
+final class MicrophoneLevelProbe: @unchecked Sendable {
     enum MicrophoneLevelProbeError: Error {
         case unavailableInput
     }
